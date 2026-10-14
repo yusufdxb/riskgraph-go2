@@ -72,6 +72,13 @@ class SinkLogic:
                  move_hz: float = 20.0) -> None:
         if mode not in MODES:
             raise ValueError(f'mode must be one of {MODES}, got {mode!r}')
+        values = {'max_vx': limits.max_vx, 'max_vy': limits.max_vy,
+                  'max_wz': limits.max_wz, 'input_timeout_sec': input_timeout_sec,
+                  'stop_repeat_hz': stop_repeat_hz, 'move_hz': move_hz}
+        for name, value in values.items():
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value <= 0):
+                raise ValueError(f'{name} must be finite and positive')
         self.mode = mode
         self.limits = limits
         self.input_timeout_sec = input_timeout_sec

@@ -49,6 +49,7 @@ class RiskGraphSportSink(Node):
 
     def __init__(self) -> None:
         super().__init__(NODE_NAME)
+        self._stopping = False
         ro = ParameterDescriptor(read_only=True)
         self.declare_parameter('mode', MODE_DRY_RUN, ro)
         self.declare_parameter('input_topic', INPUT_TOPIC, ro)
@@ -88,11 +89,15 @@ class RiskGraphSportSink(Node):
         self.get_logger().warning(f'RiskGraph GO2 sport sink up in mode={mode}')
 
     def _on_cmd(self, msg: Twist) -> None:
+        if self._stopping:
+            return
         self._send(self.logic.on_command(
             msg.linear.x, msg.linear.y, msg.angular.z, time.monotonic()),
             [msg.linear.x, msg.linear.y, msg.angular.z])
 
     def _on_tick(self) -> None:
+        if self._stopping:
+            return
         self._send(self.logic.on_tick(time.monotonic()), None)
 
     def _send(self, req, cmd_in) -> None:
@@ -113,8 +118,14 @@ class RiskGraphSportSink(Node):
                                    throttle_duration_sec=1.0)
 
     def stop_burst(self, n: int = 3) -> None:
+        self._stopping = True
         for _ in range(n):
-            self._send(stop_move('SHUTDOWN'), None)
+            try:
+                self._send(stop_move('SHUTDOWN'), None)
+            except Exception as exc:
+                # A trace or publisher failure must not skip the remaining
+                # stop attempts or replace the original executor exception.
+                self.get_logger().error(f'Shutdown StopMove attempt failed: {exc}')
 
 
 def main(args=None) -> None:
@@ -128,15 +139,17 @@ def main(args=None) -> None:
     try:
         while stop['sig'] is None and rclpy.ok():
             ex.spin_once(timeout_sec=0.05)
-        node.stop_burst()
-        end = time.monotonic() + 0.2
-        while time.monotonic() < end:
-            ex.spin_once(timeout_sec=0.02)
     finally:
-        ex.remove_node(node)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        try:
+            node.stop_burst()
+            # DDS sends on its own threads. Do not execute command callbacks
+            # while giving the final StopMove requests time to leave.
+            time.sleep(0.2)
+        finally:
+            ex.remove_node(node)
+            node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
 
 
 if __name__ == '__main__':

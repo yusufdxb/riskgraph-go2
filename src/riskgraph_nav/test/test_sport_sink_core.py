@@ -157,3 +157,19 @@ def test_fill_refuses_non_allowed(bad_id):
     with pytest.raises(ValueError):
         fill_unitree_request(msg, SportRequest(bad_id, '', 'X'), 1)
     assert msg.header.identity.api_id == -1  # untouched
+
+
+@pytest.mark.parametrize('field', ['max_vx', 'max_vy', 'max_wz'])
+@pytest.mark.parametrize('bad', [math.nan, math.inf, -math.inf, -1.0, 0.0])
+def test_invalid_limits_refused(field, bad):
+    values = dict(max_vx=0.25, max_vy=0.20, max_wz=0.50)
+    values[field] = bad
+    with pytest.raises(ValueError, match=field):
+        SinkLogic(MODE_ARMED, SinkLimits(**values))
+
+
+@pytest.mark.parametrize('field', ['input_timeout_sec', 'stop_repeat_hz', 'move_hz'])
+@pytest.mark.parametrize('bad', [math.nan, math.inf, -math.inf, -1.0, 0.0])
+def test_invalid_timing_refused(field, bad):
+    with pytest.raises(ValueError, match=field):
+        SinkLogic(MODE_ARMED, **{field: bad})
