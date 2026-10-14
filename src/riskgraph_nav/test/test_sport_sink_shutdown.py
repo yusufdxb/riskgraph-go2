@@ -93,7 +93,8 @@ def test_executor_exception_still_stops_and_cleans_up(sink_module, monkeypatch):
     assert events == ['stop', 'remove', 'destroy', 'shutdown']
 
 
-def test_shutdown_burst_retries_after_publication_failure(sink_module):
+@pytest.mark.parametrize('logger_fails', [False, True])
+def test_shutdown_burst_retries_after_publication_failure(sink_module, logger_fails):
     node = object.__new__(sink_module.RiskGraphSportSink)
     node._stopping = False
     attempts = []
@@ -104,7 +105,11 @@ def test_shutdown_burst_retries_after_publication_failure(sink_module):
             raise RuntimeError('trace publication failed')
 
     node._send = send
-    node.get_logger = lambda: SimpleNamespace(error=lambda *a: None)
+    def log_error(*args):
+        if logger_fails:
+            raise RuntimeError('logger unavailable')
+
+    node.get_logger = lambda: SimpleNamespace(error=log_error)
     node.stop_burst()
     assert node._stopping
     assert len(attempts) == 3

@@ -125,7 +125,10 @@ class RiskGraphSportSink(Node):
             except Exception as exc:
                 # A trace or publisher failure must not skip the remaining
                 # stop attempts or replace the original executor exception.
-                self.get_logger().error(f'Shutdown StopMove attempt failed: {exc}')
+                try:
+                    self.get_logger().error(f'Shutdown StopMove attempt failed: {exc}')
+                except Exception:
+                    pass  # Logging can also be unavailable during teardown.
 
 
 def main(args=None) -> None:
