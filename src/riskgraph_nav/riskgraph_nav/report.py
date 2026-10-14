@@ -61,7 +61,9 @@ def criteria(results: Dict, manifest: Dict, run_dir: str) -> List[Dict]:
         ("10", "persisted event still influences planning (ablation reverts, restart restores)",
          _get(d, "pass") is True),
         ("11", "no second motor-command authority (preflight P30/P31/P33/P34, no change during runs)",
-         pre_ok and not str(results.get("abort_reason") or "").startswith("MOTION_SOURCE")),
+         pre_ok and "MOTION_SOURCE" not in str(results.get("abort_reason") or "")
+         and all(_get(t.get(k, {}), "execution", "motion_sources_unchanged") is True
+                 for k in ("A_baseline", "C_risk_aware"))),
         ("12", "motion only through the RiskGraph sport sink, which rejected nothing",
          pre_ok and all(_get(t.get(k, {}), "execution", "sink", "rejects") == 0
                         for k in ("A_baseline", "C_risk_aware"))),

@@ -382,7 +382,7 @@ class Runner:
             raise Abort(f"{label}: not safe to send the goal: {pre}")
         epoch0 = self.ros.anchor_epoch()
         loc0 = dict(self.ros.loc_status or {})
-        motion_sources = self.ros.motion_sources()
+        motion_sources = self.ros.approved_motion_sources
         plans_before = self.ros.plan_msgs
         samples: List[dict] = []
         tf_fail = 0
@@ -426,9 +426,6 @@ class Runner:
                     if spd > exp.max_speed_mps:
                         abort = f"OVERSPEED: {spd:.2f} m/s > {exp.max_speed_mps}"
                         break
-                if done:
-                    result = status
-                    break
                 why = self.ros.live_abort_condition(motion_sources)
                 if not why and self.ros.anchor_epoch() != epoch0:
                     why = f"ANCHOR_CHANGED: map re-anchored during the route ({epoch0} -> {self.ros.anchor_epoch()})"
@@ -436,6 +433,9 @@ class Runner:
                     why = "BAG_RECORDER_DIED: the evidence recording stopped"
                 if why:
                     abort = why
+                    break
+                if done:
+                    result = status
                     break
                 if t - t0 > exp.max_execution_s:
                     abort = f"TIMEOUT: {exp.max_execution_s} s"
@@ -454,6 +454,10 @@ class Runner:
             post = self.cancel_and_verify_stop(gh)
         else:
             post = self.verify_still_after(label)
+        sources_unchanged = (self.ros.motion_sources() == motion_sources
+                             and not self.ros.probe.duplicate_nodes())
+        if not sources_unchanged and not abort:
+            abort = "MOTION_SOURCE_CHANGED: command authority differs from preflight after goal"
         self._goal_handle = None
         self.ros.marker({"event": "execute_end", "trial": label, "result": result, "abort": abort})
         pts = [(s["x"], s["y"]) for s in samples]
@@ -470,6 +474,7 @@ class Runner:
             "localization_gaps_delta": (loc1.get("odom_gaps") or 0) - (loc0.get("odom_gaps") or 0),
             "executed_risk_metrics": field.path_metrics(pts) if len(pts) > 1 else None,
             "sink": self.ros.sink_counters(), "post": post,
+            "motion_sources_unchanged": sources_unchanged,
             "final_pose": samples[-1] if samples else None,
         }
         self.log(f"{label}: result={result} abort={abort} time={exec_time:.1f}s "
@@ -598,7 +603,8 @@ class Runner:
     def run(self) -> int:
         from riskgraph_core.experiment import capture_point_on_path, compare_routes, nearest_sample
         from riskgraph_core.geometry import Pose2D
-        from .preflight import Check, build_config, print_report, run as preflight_run, verdict
+        from .preflight import (Check, build_config, motion_sources_from_facts,
+                                print_report, run as preflight_run, verdict)
         exp = self.exp
         self.write_manifest()
         self.copy_db("before")
@@ -632,6 +638,8 @@ class Runner:
             if rep["verdict"] != "GO":
                 raise Abort("preflight (RiskGraph running) is NO-GO")
             self.results["preflight_verdict"] = rep["verdict"]
+            self.ros.approved_motion_sources = motion_sources_from_facts(rep["facts"])
+            self.results["approved_motion_sources"] = self.ros.approved_motion_sources
             if (st0.get("active_risk_entries") or 0) != 0:
                 raise Abort(f"the database already holds {st0.get('active_risk_entries')} active risk "
                             f"entries; the baseline needs an empty field. Use a fresh --db-tag.")

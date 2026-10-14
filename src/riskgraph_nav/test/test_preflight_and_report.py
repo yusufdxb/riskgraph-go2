@@ -15,6 +15,11 @@ from riskgraph_nav.report import criteria
 R = resolve()
 
 
+def stage_evidence(stage, rehearsal=False):
+    return {"schema": 1, "stage": stage, "verdict": "PASS", "rehearsal": rehearsal,
+            "git_sha": "abc", "t_wall": 101.0, "checks": [{"ok": True}]}
+
+
 def good_facts():
     return {
         "git": {"sha": "abc", "branch": "main", "dirty": False, "porcelain": "", "head_commit_time": 1789000000},
@@ -46,13 +51,16 @@ def good_facts():
         "cmd_vel_publishers": [], "foreign_sinks": [], "nav_cmd_vel_subscribers": [SINK],
         "sport_request_publishers": ["/stock_a", SINK], "twist_mux_nodes": [],
         "sink": {"present": True, "fresh": True, "mode": "armed", "api_id": 1003, "reason": "DEADMAN"},
-        "sink_evidence": {s: {"verdict": "PASS", "rehearsal": False, "git_sha": "abc"} for s in ("S0", "S1", "S2")},
+        "sink_evidence": {s: stage_evidence(s) for s in ("S0", "S1", "S2")},
     }
 
 
 def cfg(**kw):
     c = Config(mode="live", riskgraph="expect-running", store_path=R.store_path, map_id=R.map_id,
-               sport_baseline=["/stock_a"])
+               sink_session="/session", sport_baseline=["/stock_a"],
+               sport_baseline_path="/session/sport_baseline.json",
+               sport_baseline_record={"publishers": ["/stock_a"], "git_sha": "abc",
+                                      "rehearsal": False, "t_wall": 100.0})
     for k, v in kw.items():
         setattr(c, k, v)
     return c
@@ -62,6 +70,154 @@ def test_good_facts_are_go():
     checks = evaluate(good_facts(), cfg())
     fails = [c for c in checks if c.result == FAIL]
     assert fails == [] and verdict(checks) == "GO"
+
+
+@pytest.mark.parametrize("field", ["max_vx", "max_wz"])
+def test_unavailable_sink_limit_fails_closed(field):
+    f = good_facts()
+    f["sink_params"][field] = None
+    checks = {c.id: c.result for c in evaluate(f, cfg())}
+    assert checks["P25"] == FAIL
+
+
+def test_unknown_head_cannot_validate_stage_evidence():
+    f = good_facts()
+    f["git"]["sha"] = ""
+    for stage in f["sink_evidence"].values():
+        stage["git_sha"] = ""
+    checks = {c.id: c.result for c in evaluate(f, cfg())}
+    assert checks["P01"] == FAIL
+    assert checks["P37"] == FAIL
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda ev: ev.update(schema=99),
+    lambda ev: ev.update(checks=[]),
+    lambda ev: ev.update(checks=[{"ok": False}]),
+    lambda ev: ev.update(stage="S2"),
+])
+def test_stage_pass_claim_requires_valid_record(mutate):
+    f = good_facts()
+    mutate(f["sink_evidence"]["S0"])
+    checks = {c.id: c.result for c in evaluate(f, cfg())}
+    assert checks["P37"] == FAIL
+
+
+@pytest.mark.parametrize("change", [
+    {"git_sha": "old"}, {"rehearsal": True}, {"rehearsal": None},
+    {"t_wall": 102.0}, {"publishers": "/stock_a"},
+])
+def test_live_baseline_requires_matching_metadata(change):
+    c = cfg()
+    c.sport_baseline_record.update(change)
+    checks = {v.id: v.result for v in evaluate(good_facts(), c)}
+    assert checks["P33"] == FAIL
+
+
+def test_live_baseline_belongs_to_selected_session():
+    c = cfg(sport_baseline_path="/other-session/sport_baseline.json")
+    checks = {v.id: v.result for v in evaluate(good_facts(), c)}
+    assert checks["P33"] == FAIL
+
+
+def test_live_baseline_cannot_be_a_bare_allowlist():
+    c = cfg(sport_baseline_record=None)
+    checks = {v.id: v.result for v in evaluate(good_facts(), c)}
+    assert checks["P33"] == FAIL
+
+
+def test_malformed_baseline_is_no_go_instead_of_crashing(tmp_path):
+    import argparse
+    from riskgraph_nav.preflight import add_common_args, build_config
+    (tmp_path / "sport_baseline.json").write_text("{broken")
+    parser = argparse.ArgumentParser()
+    add_common_args(parser)
+    c = build_config(parser.parse_args(["--sink-session", str(tmp_path)]))
+    checks = {v.id: v.result for v in evaluate(good_facts(), c)}
+    assert checks["P33"] == FAIL
+
+
+def test_sink_evidence_reader_preserves_checks_and_timestamp(tmp_path):
+    from riskgraph_nav.preflight import read_sink_stage_evidence
+    ev = stage_evidence("S0")
+    (tmp_path / "stage_S0.json").write_text(json.dumps(ev))
+    assert read_sink_stage_evidence(str(tmp_path))["S0"] == ev
+
+
+@pytest.fixture
+def trial_observer(monkeypatch):
+    """Exercise the actual observer methods without requiring ROS middleware."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+    from types import ModuleType, SimpleNamespace
+    goal_status = SimpleNamespace(STATUS_SUCCEEDED=4, STATUS_ABORTED=6, STATUS_CANCELED=5,
+                                  STATUS_UNKNOWN=0)
+    modules = {
+        "action_msgs.msg": {"GoalStatus": goal_status},
+        "geometry_msgs.msg": {"PoseStamped": object, "Twist": object},
+        "nav_msgs.msg": {"OccupancyGrid": object, "Path": object},
+        "std_msgs.msg": {"String": object},
+        "riskgraph_msgs.msg": {"RiskEvent": object, "RiskFactor": object},
+        "riskgraph_nav.ros_graph": {"LATCHED": object(), "SENSOR": object(), "GraphProbe": object},
+    }
+    for name, attrs in modules.items():
+        mod = ModuleType(name)
+        mod.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, mod)
+    path = Path(__file__).resolve().parents[1] / "riskgraph_nav" / "ros_interface.py"
+    spec = importlib.util.spec_from_file_location("riskgraph_nav._observer_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ros = object.__new__(module.TrialRos)
+    from riskgraph_nav.preflight import motion_sources_from_facts
+    ros.approved_motion_sources = motion_sources_from_facts(good_facts())
+    ros.motion_sources = lambda: copy.deepcopy(ros.approved_motion_sources)
+    ros.probe = SimpleNamespace(duplicate_nodes=lambda: [])
+    ros.loc_status = {"state": "OK", "localization_valid": True, "odom_age_s": 0.0}
+    ros.loc_status_t = time.time()
+    ros.rg_status = {"map_id": R.map_id, "health": [], "grid_stats": {}}
+    ros.rg_status_t = time.time()
+    ros.r = SimpleNamespace(map_id=R.map_id)
+    ros.stationary = lambda: True
+    ros.sink_summary = lambda: {"seen": True, "age_s": 0.0, "mode": "armed", "reason": "MOVE"}
+    ros._sink_counts = {"rejects": 0}
+    ros._next_motion_source_check = 0.0
+    return module, ros
+
+
+def test_new_publisher_between_preflight_and_goal_is_rejected(trial_observer):
+    _, ros = trial_observer
+    assert ros.preexec_problems() == []
+    changed = copy.deepcopy(ros.approved_motion_sources)
+    changed["/nav/cmd_vel"].append("/rogue")
+    ros.motion_sources = lambda: changed
+    assert any("MOTION_SOURCE_CHANGED" in p for p in ros.preexec_problems())
+
+
+def test_duplicate_node_after_preflight_is_rejected(trial_observer):
+    _, ros = trial_observer
+    ros.probe.duplicate_nodes = lambda: ["/velocity_smoother"]
+    assert any("MOTION_SOURCE_CHANGED" in p for p in ros.preexec_problems())
+
+
+def test_motion_queries_run_even_outside_wall_clock_modulo_window(trial_observer, monkeypatch):
+    module, ros = trial_observer
+    # At .15 seconds the previous int(wall_time * 10) % 10 gate never ran.
+    wall = ros.loc_status_t + 0.15
+    ros.loc_status_t = ros.rg_status_t = wall
+    monkeypatch.setattr(module.time, "time", lambda: wall)
+    monkeypatch.setattr(module.time, "monotonic", lambda: 10.15)
+    changed = copy.deepcopy(ros.approved_motion_sources)
+    changed["/api/sport/request"].append("/rogue")
+    ros.motion_sources = lambda: changed
+    assert ros.live_abort_condition(ros.approved_motion_sources).startswith("MOTION_SOURCE_CHANGED")
+
+
+def test_brief_sink_reject_remains_an_abort_after_next_move_trace(trial_observer):
+    _, ros = trial_observer
+    ros._sink_counts["rejects"] = 1
+    assert ros.live_abort_condition(ros.approved_motion_sources).startswith("SINK_REJECT")
 
 
 @pytest.mark.parametrize("mutate,check_id", [
@@ -117,7 +273,7 @@ def test_missing_sport_baseline_is_no_go_live_but_info_in_rehearsal():
     assert "P33" in {c.id for c in evaluate(good_facts(), cfg(sport_baseline=None)) if c.result == FAIL}
     f = good_facts()
     f["riskgraph_status"]["evidence_class"] = "rehearsal"
-    f["sink_evidence"] = {s: {"verdict": "PASS", "rehearsal": True, "git_sha": "abc"} for s in ("S0", "S1", "S2")}
+    f["sink_evidence"] = {s: stage_evidence(s, True) for s in ("S0", "S1", "S2")}
     checks = evaluate(f, cfg(mode="rehearsal", sport_baseline=None))
     assert verdict(checks) == "GO"
 
@@ -144,11 +300,13 @@ def _results(ok=True):
     return {"status": "COMPLETED", "preflight_verdict": "GO", "operator_attested": True,
             "bag": {"ok": True, "message_count": 1000}, "trials": {
         "A_baseline": {"plan": {"side": "left"}, "execution": {"succeeded": True, "sink": {"rejects": 0},
+                                                              "motion_sources_unchanged": True,
                                                               "post": {"stationary_after": True}}},
         "B_inject": {"row_ok": True, "position_error_m": 0.0, "db_path": "/db", "incidents_before": 0,
                      "incidents_after": 1, "nav2_received": True},
         "C_risk_aware": {"plan": {"side": "right"}, "comparison": {"risk_reduced": True, "pass": True},
                          "execution": {"succeeded": True, "executed_side": "right" if ok else "left",
+                                       "motion_sources_unchanged": True,
                                        "sink": {"rejects": 0},
                                        "post": {"stationary_after": True}},
                          "executed_comparison": {"risk_reduced": True}},
@@ -184,6 +342,23 @@ def test_report_fails_when_robot_did_not_stop(tmp_path):
     r["trials"]["A_baseline"]["execution"]["post"]["stationary_after"] = False
     crit = {c["id"]: c["pass"] for c in criteria(r, {"db_path": "/db"}, str(tmp_path))}
     assert crit["2"] is False
+
+
+@pytest.mark.parametrize("verified", [None, False])
+def test_report_requires_motion_authority_evidence_for_each_execution(tmp_path, verified):
+    _bundle(tmp_path)
+    r = _results()
+    r["trials"]["C_risk_aware"]["execution"]["motion_sources_unchanged"] = verified
+    crit = {c["id"]: c["pass"] for c in criteria(r, {"db_path": "/db"}, str(tmp_path))}
+    assert crit["11"] is False
+
+
+def test_report_marks_prefixed_motion_abort_as_authority_failure(tmp_path):
+    _bundle(tmp_path)
+    r = _results()
+    r["abort_reason"] = "A_baseline: MOTION_SOURCE_CHANGED: rogue publisher"
+    crit = {c["id"]: c["pass"] for c in criteria(r, {"db_path": "/db"}, str(tmp_path))}
+    assert crit["11"] is False
 
 
 def test_report_fails_when_bag_recorder_died(tmp_path):

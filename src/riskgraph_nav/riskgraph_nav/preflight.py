@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -64,6 +65,9 @@ class Config:
     sink_limits: Dict[str, float] = field(default_factory=lambda: {"max_vx": 0.25, "max_wz": 0.50})
     sink_session: Optional[str] = None
     sport_baseline: Optional[List[str]] = None
+    sport_baseline_record: Optional[Dict] = None
+    sport_baseline_path: Optional[str] = None
+    sport_baseline_error: Optional[str] = None
 
 
 @dataclass
@@ -89,10 +93,10 @@ def evaluate(f: Dict, cfg: Config) -> List[Check]:
     def add(i, title, result, detail=""):
         out.append(Check(i, title, result, detail))
 
-    g = f.get("git", {})
+    g = f.get("git") or {}
     add("P01", "git tree clean (evidence requires it)",
-        _b(not g.get("dirty", True), soft=not live),
-        f"sha={g.get('sha')} dirty={g.get('dirty')} {g.get('porcelain', '')[:200]}")
+        _b(bool(g.get("sha")) and not g.get("dirty", True), soft=not live),
+        f"sha={g.get('sha')} dirty={g.get('dirty')} {str(g.get('porcelain') or '')[:200]}")
     if cfg.expected_branch:
         add("P02", f"on expected branch {cfg.expected_branch}",
             _b(g.get("branch") == cfg.expected_branch), f"branch={g.get('branch')}")
@@ -176,14 +180,25 @@ def evaluate(f: Dict, cfg: Config) -> List[Check]:
         _b(GLOBAL_COSTMAP in (f.get("risk_costmap_subscribers") or [])),
         f"subs of /riskgraph/risk_costmap={f.get('risk_costmap_subscribers')}")
     vs = f.get("velocity_smoother_params") or {}
-    mx = vs.get("max_velocity") or [9, 9, 9]
-    mn = vs.get("min_velocity") or [-9, -9, -9]
+    mx = vs.get("max_velocity")
+    mn = vs.get("min_velocity")
     sink = f.get("sink_params") or {}
-    lim_vx = float(sink.get("max_vx", cfg.sink_limits["max_vx"]))
-    lim_wz = float(sink.get("max_wz", cfg.sink_limits["max_wz"]))
+    # Parameter discovery can race node startup and yield PARAMETER_NOT_SET.
+    # Unavailable or malformed limits must produce NO-GO, never an exception
+    # or a substitute configured value that was not read from the sink.
+    lim_vx, lim_wz = sink.get("max_vx"), sink.get("max_wz")
+    limits_ok = False
+    try:
+        limits_ok = (len(mx) == 3 and len(mn) == 3
+                     and all(type(v) in (int, float) and math.isfinite(v)
+                             for v in [*mx, *mn, lim_vx, lim_wz])
+                     and lim_vx > 0 and lim_wz > 0
+                     and mx[0] < lim_vx and abs(mn[0]) < lim_vx
+                     and mx[2] < lim_wz and abs(mn[2]) < lim_wz and mn[0] >= 0.0)
+    except (TypeError, ValueError):
+        pass
     add("P25", "Nav2 velocity limits strictly inside the sport sink limits (no silent StopMove)",
-        _b(mx[0] < lim_vx and abs(mn[0]) < lim_vx and mx[2] < lim_wz and abs(mn[2]) < lim_wz
-           and mn[0] >= 0.0),
+        _b(limits_ok),
         f"smoother max={mx} min={mn} sink vx<{lim_vx} wz<{lim_wz}")
 
     rg = f.get("riskgraph_nodes", [])
@@ -225,9 +240,11 @@ def evaluate(f: Dict, cfg: Config) -> List[Check]:
         _b(SINK in (f.get("nav_cmd_vel_subscribers") or [])), str(f.get("nav_cmd_vel_subscribers")))
     req = f.get("sport_request_publishers", [])
     if cfg.sport_baseline is not None:
-        extra = [n for n in req if n not in cfg.sport_baseline and n != SINK]
+        baseline_ok, baseline_detail = validate_sport_baseline(cfg, f)
+        extra = [n for n in req if n not in cfg.sport_baseline and n != SINK] \
+            if baseline_ok else req
         add("P33", "no /api/sport/request publisher beyond the sink stage S0 baseline + sink",
-            _b(not extra), f"extra={extra}")
+            _b(baseline_ok and not extra), f"{baseline_detail}; extra={extra}")
     else:
         add("P33", "/api/sport/request baseline", FAIL if live else INFO,
             "no S0 baseline (sink session sport_baseline.json); competing robot-side "
@@ -240,15 +257,50 @@ def evaluate(f: Dict, cfg: Config) -> List[Check]:
         _b((f.get("sink_params") or {}).get("mode") == "armed"), f"{f.get('sink_params')}")
     ev = f.get("sink_evidence") or {}
     head = (f.get("git") or {}).get("sha")
-    ok_ev = all((ev.get(s) or {}).get("verdict") == "PASS" and
-                ((ev.get(s) or {}).get("rehearsal") is False or not live) and
-                (ev.get(s) or {}).get("git_sha") == head for s in SINK_STAGES)
-    add("P37", "sink stop proven on this robot at this SHA (stages S0, S1, S2 PASS)",
+    from .sink_stage_core import valid_stage_evidence
+    ok_ev = all(valid_stage_evidence(ev.get(s), s, head, not live) for s in SINK_STAGES)
+    add("P37", "sink session stop evidence valid at this SHA and mode (stages S0, S1, S2 PASS)",
         _b(ok_ev), f"head={str(head)[:7]} " + str({s: {k: (ev.get(s) or {}).get(k) for k in
                                                    ('verdict', 'rehearsal', 'git_sha')} for s in SINK_STAGES}))
     spd = loc.get("speed_mps")
     add("P38", "robot stationary at preflight", _b(spd is not None and spd < 0.05), f"speed={spd}")
     return out
+
+
+def validate_sport_baseline(cfg: Config, facts: Dict):
+    """Bind the publisher allowlist to the S0 session, revision and mode."""
+    if cfg.sport_baseline_error:
+        return False, cfg.sport_baseline_error
+    rec = cfg.sport_baseline_record
+    if not isinstance(cfg.sport_baseline, list) or not all(
+            isinstance(n, str) and n.startswith("/") for n in cfg.sport_baseline):
+        return False, "baseline publishers must be a list of absolute node names"
+    if not isinstance(rec, dict):
+        return False, "baseline metadata missing"
+    sha = (facts.get("git") or {}).get("sha")
+    if not sha or rec.get("git_sha") != sha:
+        return False, "baseline SHA does not match HEAD"
+    if type(rec.get("rehearsal")) is not bool or rec["rehearsal"] != (cfg.mode == "rehearsal"):
+        return False, "baseline evidence class does not match mode"
+    if rec.get("publishers") != cfg.sport_baseline:
+        return False, "baseline metadata does not match publishers"
+    if not cfg.sink_session or not cfg.sport_baseline_path or os.path.realpath(
+            cfg.sport_baseline_path) != os.path.realpath(os.path.join(cfg.sink_session, "sport_baseline.json")):
+        return False, "baseline must belong to the selected sink session"
+    s0 = (facts.get("sink_evidence") or {}).get("S0") or {}
+    t0, t_stage = rec.get("t_wall"), s0.get("t_wall")
+    if not all(type(t) in (int, float) and math.isfinite(t) and t > 0 for t in (t0, t_stage)) \
+            or t0 > t_stage:
+        return False, "baseline timestamp does not precede this session's S0 result"
+    return True, "baseline matches session, SHA and mode"
+
+
+def motion_sources_from_facts(facts: Dict) -> Dict[str, List[str]]:
+    """Keep the accepted preflight graph as the authority for every route."""
+    return {topic: list(facts[key]) for topic, key in (
+        ("/cmd_vel", "cmd_vel_publishers"),
+        ("/nav/cmd_vel", "nav_cmd_vel_publishers"),
+        ("/api/sport/request", "sport_request_publishers"))}
 
 
 def _ev_class(cfg: Config) -> str:
@@ -320,8 +372,7 @@ def processes() -> Dict[str, List[str]]:
 def read_sink_stage_evidence(session: Optional[str]) -> Dict[str, Optional[dict]]:
     from .sink_stage_core import read_sink_evidence
     ev = read_sink_evidence(session) if session else {}
-    return {s: ({k: (ev.get(s) or {}).get(k) for k in ("verdict", "rehearsal", "git_sha")}
-                if ev.get(s) else None) for s in SINK_STAGES}
+    return {s: ev.get(s) for s in SINK_STAGES}
 
 
 def collect(probe, cfg: Config, repo: str, listen_s: float = 2.0) -> Dict:
@@ -485,17 +536,27 @@ def build_config(a) -> Config:
     from .paths import resolve
     r = resolve(a.experiment, a.store_path, a.db_root, a.db_tag)
     baseline = None
+    baseline_record = None
+    baseline_error = None
     bpath = a.sport_baseline or (os.path.join(a.sink_session, "sport_baseline.json")
                                  if a.sink_session else None)
-    if bpath and os.path.exists(bpath):
-        baseline = json.load(open(bpath))
-        if isinstance(baseline, dict):
-            baseline = baseline.get("publishers")
+    if bpath:
+        try:
+            with open(bpath) as fh:
+                baseline_record = json.load(fh)
+            baseline = baseline_record.get("publishers") if isinstance(baseline_record, dict) else baseline_record
+        except (OSError, ValueError) as exc:
+            baseline_error = f"cannot read sport baseline: {exc}"
+        # Keep invalid/unreadable files on the blocking path in either mode.
+        if baseline is None:
+            baseline = []
     return Config(mode=a.mode, riskgraph=getattr(a, "riskgraph", "expect-absent"),
                   expected_branch=a.expected_branch,
                   expected_iface=a.iface, store_path=r.store_path, map_id=r.map_id,
                   evidence_root=os.path.expanduser(a.evidence_root),
-                  sink_session=a.sink_session, sport_baseline=baseline)
+                  sink_session=a.sink_session, sport_baseline=baseline,
+                  sport_baseline_record=baseline_record, sport_baseline_path=bpath,
+                  sport_baseline_error=baseline_error)
 
 
 def add_common_args(ap: argparse.ArgumentParser) -> None:

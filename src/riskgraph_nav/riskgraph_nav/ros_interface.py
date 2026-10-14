@@ -51,6 +51,8 @@ class TrialRos:
         self.global_grid: Optional[OccupancyGrid] = None
         self.plan_msgs = 0
         self.stop_requested = False
+        self.approved_motion_sources: Optional[Dict[str, List[str]]] = None
+        self._next_motion_source_check = 0.0
         self._last_nonzero_cmd = None
         self._sink = None
         self._sink_t = 0.0
@@ -403,6 +405,7 @@ class TrialRos:
     def sink_reset_counters(self) -> None:
         for k in self._sink_counts:
             self._sink_counts[k] = 0
+        self._next_motion_source_check = 0.0
 
     def sink_counters(self) -> Dict[str, int]:
         return dict(self._sink_counts)
@@ -417,6 +420,12 @@ class TrialRos:
 
     def preexec_problems(self) -> List[str]:
         out = []
+        approved = self.approved_motion_sources
+        current = self.motion_sources()
+        if approved is None or current != approved:
+            out.append(f"MOTION_SOURCE_CHANGED: preflight={approved} current={current}")
+        if self.probe.duplicate_nodes():
+            out.append("MOTION_SOURCE_CHANGED: duplicate node names appeared after preflight")
         loc = self.loc_status or {}
         if not loc.get("localization_valid") or time.time() - self.loc_status_t > 1.0:
             out.append(f"localization not valid/fresh ({loc.get('state')})")
@@ -444,7 +453,7 @@ class TrialRos:
         a = self.sink_summary()
         if not a.get("seen") or a.get("age_s", 99) > SINK_TRACE_MAX_AGE_S:
             return f"SINK_LOST: {a}"
-        if str(a.get("reason")).startswith("REJECT"):
+        if self._sink_counts.get("rejects", 0) or str(a.get("reason")).startswith("REJECT"):
             return f"SINK_REJECT: {a.get('reason')} (a command outside the sink limits reached it)"
         st = self.rg_status or {}
         if now - self.rg_status_t > 3.0:
@@ -456,9 +465,13 @@ class TrialRos:
         gs = st.get("grid_stats") or {}
         if gs.get("out_of_range_cells"):
             return f"RISKGRAPH_INVALID_GRID: {gs}"
-        if int(now * 10) % 10 == 0:  # graph queries are not free: once a second
+        # A monotonic deadline cannot be skipped by a loop that happens to
+        # sample outside a particular tenth of each wall-clock second.
+        tick = time.monotonic()
+        if tick >= self._next_motion_source_check:
+            self._next_motion_source_check = tick + 1.0
             cur = self.motion_sources()
-            if cur != sources0:
+            if self.probe.duplicate_nodes() or cur != sources0:
                 return f"MOTION_SOURCE_CHANGED: {sources0} -> {cur}"
         return None
 
