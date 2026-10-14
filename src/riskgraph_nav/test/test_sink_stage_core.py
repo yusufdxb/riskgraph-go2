@@ -1,7 +1,10 @@
 """Sink stage runner logic on synthetic samples. No ROS, no robot."""
 import json
 import math
+import ast
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -202,6 +205,107 @@ def test_s2_deadman_late_fails():
     assert "S2-deadman" not in failed(ok)  # inside the 0.25 + 0.15 s limit
 
 
+def test_s2_requires_observed_motion_before_deadman():
+    checks, _ = run("S2", vx=0.0)
+    assert "S2-peak" in failed(checks)
+
+
+def test_standstill_hold_cannot_bridge_missing_observations():
+    assert core.first_sustained_below([(0.0, 0.0), (1.0, 0.0)], 0.05, 0.3, 0.0) is None
+
+
+@pytest.mark.parametrize("stage", core.STAGES)
+def test_odometry_gap_cannot_pass_despite_adequate_average_rate(stage):
+    s = samples_for(stage)
+    start = s["phases"]["t_start"] + 0.3
+    s["odom"] = [o for o in s["odom"] if not start < o[0] < start + 0.6]
+    checks, _ = core.evaluate_stage(stage, s)
+    assert f"{stage}-odom-continuous" in failed(checks)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_invalid_odometry_fails_evaluation_and_live_monitor(bad):
+    s = samples_for("S1")
+    s["odom"][200][1] = bad
+    checks, _ = core.evaluate_stage("S1", s)
+    assert "S1-odom-valid" in failed(checks)
+    assert core.SafetyMonitor().add(1.0, bad, 0.0) is not None
+
+
+@pytest.mark.parametrize("sample", [[101.0, None, 0.0], [101.0, 0.0], None])
+def test_malformed_odometry_cannot_crash_or_pass_evaluation(sample):
+    s = samples_for("S1")
+    s["odom"][200] = sample
+    checks, _ = core.evaluate_stage("S1", s)
+    assert "S1-odom-valid" in failed(checks)
+
+
+def test_live_monitor_rejects_reversed_times_and_observation_gap():
+    monitor = core.SafetyMonitor()
+    assert monitor.add(1.0, 0.0, 0.0) is None
+    assert "receipt time" in monitor.add(1.0, 0.0, 0.0)
+    assert "gap" in monitor.add(2.0, 0.0, 0.0)
+
+
+def test_runtime_stream_health_fails_on_stale_odom_or_trace():
+    assert core.runtime_stream_error(10.0, 10.0, 10.0) is None
+    assert "odometry" in core.runtime_stream_error(9.0, 10.0, 10.0)
+    assert "trace" in core.runtime_stream_error(10.0, 8.0, 10.0)
+
+
+@pytest.mark.parametrize("stream", ["odometry", "trace"])
+def test_drive_stops_publishing_motion_when_observations_disappear(stream):
+    # Execute the real command-plan function without importing ROS dependencies.
+    source = Path(__file__).parents[1] / "riskgraph_nav" / "sink_stage.py"
+    drive_ast = next(n for n in ast.parse(source.read_text()).body
+                     if isinstance(n, ast.FunctionDef) and n.name == "drive")
+    clock = [T0]
+    commands = []
+
+    def sleep(duration):
+        clock[0] += max(duration, 0.0)
+
+    class Twist:
+        def __init__(self):
+            self.linear = SimpleNamespace(x=0.0)
+
+    def health_error():
+        return core.runtime_stream_error(
+            T0 if stream == "odometry" else clock[0],
+            T0 if stream == "trace" else clock[0], clock[0])
+
+    namespace = {"core": core, "Twist": Twist,
+                 "time": SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep),
+                 "_sleep_until": lambda until: sleep(until - clock[0]),
+                 "Dict": dict, "List": list, "Optional": __import__("typing").Optional,
+                 "threading": threading, "Recorder": object}
+    exec(compile(ast.Module(body=[drive_ast], type_ignores=[]), str(source), "exec"), namespace)
+    run_result = namespace["drive"](
+        "S1", SimpleNamespace(publish=lambda msg: commands.append(msg.linear.x)),
+        SimpleNamespace(arm_monitor=lambda: None, health_error=health_error), threading.Event())
+    assert stream in run_result["abort"]
+    assert 0 < commands.count(0.15) < int(2.0 * core.PUBLISH_HZ)
+    assert commands[-5:] == [0.0] * 5
+    assert run_result["phases"]["t_zero"] < T0 + 2.0
+
+
+@pytest.mark.parametrize("change", [
+    {"rehearsal": None}, {"rehearsal": 0}, {"schema": 2}, {"schema": True},
+    {"stage": "S2"}, {"checks": []}, {"checks": [{"ok": False}]},
+    {"checks": [{"ok": 1}]},
+])
+def test_ordering_rejects_malformed_or_inconsistent_evidence(change):
+    previous = ev("S0")
+    previous.update(change)
+    assert not core.check_ordering("S1", {"S0": previous}, SHA, False).ok
+
+
+def test_ordering_requires_explicit_rehearsal_flag():
+    previous = ev("S0")
+    del previous["rehearsal"]
+    assert not core.check_ordering("S1", {"S0": previous}, SHA, False).ok
+
+
 def test_s2_deadman_limit_follows_input_timeout():
     s = samples_for("S2", deadman_latency=0.60)
     checks, _ = core.evaluate_stage("S2", s, input_timeout_sec=0.50)
@@ -252,7 +356,8 @@ def test_unknown_stage_rejected():
 # -- ordering and preconditions -----------------------------------------------------
 
 def ev(stage, verdict="PASS", sha=SHA, rehearsal=False):
-    return {"stage": stage, "verdict": verdict, "git_sha": sha, "rehearsal": rehearsal}
+    return {"schema": core.SCHEMA, "stage": stage, "verdict": verdict,
+            "git_sha": sha, "rehearsal": rehearsal, "checks": [{"ok": True}]}
 
 
 def test_s0_has_no_prerequisite():

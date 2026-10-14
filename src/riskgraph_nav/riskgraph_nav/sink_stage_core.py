@@ -72,6 +72,8 @@ ABORT_SPEED_MPS = 0.35
 ABORT_DISPLACEMENT_M = 1.0
 MIN_ODOM_HZ = 50.0
 TRACE_FRESH_S = 1.5
+# A missing speed-estimation window is an observation gap, never proof of rest.
+MAX_ODOM_GAP_S = SPEED_WINDOW_S
 
 
 @dataclass
@@ -100,6 +102,30 @@ class Checks:
 # speed estimate and safety monitor
 # ---------------------------------------------------------------------------
 
+def valid_odometry(odom: List[List[float]]) -> bool:
+    """Finite poses with strictly increasing local receipt times."""
+    previous = None
+    for sample in odom:
+        if (not isinstance(sample, (list, tuple)) or len(sample) != 3
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                           and math.isfinite(v) for v in sample)):
+            return False
+        if previous is not None and sample[0] <= previous:
+            return False
+        previous = sample[0]
+    return True
+
+
+def runtime_stream_error(last_odom: Optional[float], last_trace: Optional[float],
+                         now: float) -> Optional[str]:
+    """Fail closed when observation streams disappear during a command plan."""
+    for name, last, limit in (("odometry", last_odom, MAX_ODOM_GAP_S),
+                              ("sink trace", last_trace, TRACE_FRESH_S)):
+        if last is None or not math.isfinite(last) or not 0.0 <= now - last <= limit:
+            return f"{name} missing or stale (limit {limit:.2f} s)"
+    return None
+
+
 def speed_series(odom: List[List[float]], window_s: float = SPEED_WINDOW_S
                  ) -> List[Tuple[float, float]]:
     """(t, speed) by pose differencing over windows of at least ``window_s``.
@@ -107,6 +133,8 @@ def speed_series(odom: List[List[float]], window_s: float = SPEED_WINDOW_S
     The robot's own twist and header stamps are not trusted; positions and the
     local receipt times are. The first ``window_s`` of samples yield no speed.
     """
+    if not valid_odometry(odom):
+        return []
     out: List[Tuple[float, float]] = []
     j = 0
     for i in range(len(odom)):
@@ -125,9 +153,13 @@ def first_sustained_below(series: List[Tuple[float, float]], thresh: float, hold
     """Start time of the first run at or after ``t_from`` that stays below
     ``thresh`` for at least ``hold_s``; None if there is none."""
     run_start: Optional[float] = None
+    previous: Optional[float] = None
     for t, v in series:
         if t < t_from:
             continue
+        if previous is not None and t - previous > MAX_ODOM_GAP_S + 1e-9:
+            run_start = None
+        previous = t
         if v < thresh:
             if run_start is None:
                 run_start = t
@@ -164,6 +196,12 @@ class SafetyMonitor:
 
     def add(self, t: float, x: float, y: float) -> Optional[str]:
         """Feed one pose; returns an abort reason or None."""
+        if not valid_odometry([[t, x, y]]):
+            return "invalid odometry: non-finite pose or receipt time"
+        if self._buf and t <= self._buf[-1][0]:
+            return "invalid odometry: non-increasing receipt time"
+        if self._buf and t - self._buf[-1][0] > MAX_ODOM_GAP_S:
+            return f"odometry observation gap > {MAX_ODOM_GAP_S} s"
         if self._origin is None:
             self._origin = (x, y)
         self._buf.append((t, x, y))
@@ -210,10 +248,15 @@ def _answer(entry: Dict, responses: List[Dict]) -> Tuple[bool, Optional[int]]:
 
 
 def _odom_coverage(c: Checks, stage: str, odom: List[List[float]], t0: float, t1: float) -> None:
-    n = len([1 for t, _x, _y in odom if t0 <= t <= t1])
+    times = [t for t, _x, _y in odom if t0 <= t <= t1]
+    n = len(times)
     hz = n / (t1 - t0) if t1 > t0 else 0.0
     c.add(f"{stage}-odom", f"odometry covered the stage window at >= {MIN_ODOM_HZ:.0f} Hz",
           hz >= MIN_ODOM_HZ, f"{n} samples over {t1 - t0:.2f} s = {hz:.1f} Hz")
+    boundaries = [t0, *times, t1]
+    max_gap = max((b - a for a, b in zip(boundaries, boundaries[1:])), default=math.inf)
+    c.add(f"{stage}-odom-continuous", f"odometry has no gaps > {MAX_ODOM_GAP_S} s",
+          bool(times) and max_gap <= MAX_ODOM_GAP_S + 1e-9, f"largest gap={max_gap:.3f} s")
 
 
 # ---------------------------------------------------------------------------
@@ -228,8 +271,12 @@ def evaluate_stage(stage: str, samples: Dict, input_timeout_sec: float = 0.25,
     ph = samples["phases"]
     odom, trace, resp = samples["odom"], samples["trace"], samples["responses"]
     t0, t_end = ph["t_start"], ph["t_end"]
-    series = speed_series(odom)
     c = Checks()
+    odom_ok = valid_odometry(odom)
+    c.add(f"{stage}-odom-valid", "odometry poses and receipt times are finite and ordered", odom_ok)
+    if not odom_ok:
+        return c.items, {}
+    series = speed_series(odom)
     m: Dict = {"peak_speed_mps": peak_speed(series, t0, t_end),
                "displacement_m": displacement(odom, t0, t_end),
                "stop_latency_s": None, "deadman_latency_s": None,
@@ -270,13 +317,14 @@ def evaluate_stage(stage: str, samples: Dict, input_timeout_sec: float = 0.25,
         return c.items, m
 
     pk = m["peak_speed_mps"]
-    if stage == "S1":
-        lo, hi = PEAK_RANGE_MPS
-        c.add("S1-peak", f"peak speed in [{lo}, {hi}] m/s", pk is not None and lo <= pk <= hi,
-              f"peak={pk}")
-    else:
-        m["peak_speed_note"] = "recorded only; S1 gates the peak"
-    cmd_moves = _entries(trace, API_MOVE, t0, t_ref)
+    lo, hi = PEAK_RANGE_MPS
+    moving_peak = peak_speed(series, t0, t_ref)
+    c.add(f"{stage}-peak", f"observed speed before stopping in [{lo}, {hi}] m/s",
+          moving_peak is not None and lo <= moving_peak <= hi, f"peak={moving_peak}")
+    c.add(f"{stage}-speed-bound", f"stage peak speed <= {hi} m/s",
+          pk is not None and pk <= hi, f"peak={pk}")
+    cmd_moves = [e for e in _entries(trace, API_MOVE, t0, t_ref)
+                 if e.get("sent_to_robot") is True]
     c.add(f"{stage}-moved", "the sink sent Move while the command was nonzero",
           len(cmd_moves) >= 1, f"{len(cmd_moves)} Move entries")
 
@@ -316,6 +364,18 @@ def evaluate_stage(stage: str, samples: Dict, input_timeout_sec: float = 0.25,
 # preconditions and ordering
 # ---------------------------------------------------------------------------
 
+def valid_stage_evidence(ev: Optional[Dict], stage: str, sha: str, rehearsal: bool) -> bool:
+    """Require explicit, consistent PASS metadata, never truthy substitutes."""
+    if not isinstance(ev, dict) or not isinstance(sha, str) or not sha:
+        return False
+    checks = ev.get("checks")
+    return (type(ev.get("schema")) is int and ev["schema"] == SCHEMA
+            and ev.get("stage") == stage and ev.get("verdict") == "PASS"
+            and ev.get("git_sha") == sha and type(ev.get("rehearsal")) is bool
+            and ev["rehearsal"] is rehearsal and isinstance(checks, list) and bool(checks)
+            and all(isinstance(check, dict) and check.get("ok") is True for check in checks))
+
+
 def check_ordering(stage: str, evidence: Dict[str, Optional[Dict]], git_sha: str,
                    rehearsal: bool) -> Check:
     """A stage unlocks only on the previous stage's PASS, same sha, same
@@ -332,10 +392,12 @@ def check_ordering(stage: str, evidence: Dict[str, Optional[Dict]], git_sha: str
     if not git_sha or ev.get("git_sha") != git_sha:
         return Check("ordering", desc, False,
                      f"git sha mismatch: evidence={ev.get('git_sha')} now={git_sha}")
-    if bool(ev.get("rehearsal")) != bool(rehearsal):
+    if type(ev.get("rehearsal")) is not bool or ev["rehearsal"] is not rehearsal:
         return Check("ordering", desc, False,
                      f"rehearsal flag mismatch: evidence={bool(ev.get('rehearsal'))} "
                      f"now={bool(rehearsal)}")
+    if not valid_stage_evidence(ev, prev, git_sha, rehearsal):
+        return Check("ordering", desc, False, "invalid stage/schema or inconsistent PASS checks")
     return Check("ordering", desc, True, f"stage_{prev} PASS sha={git_sha[:10]}")
 
 

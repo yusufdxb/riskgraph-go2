@@ -93,6 +93,14 @@ class Recorder:
             self.abort = None
             self.monitor = core.SafetyMonitor()
 
+    def health_error(self) -> Optional[str]:
+        with self.lock:
+            if self.abort is not None:
+                return self.abort
+            return core.runtime_stream_error(
+                self.odom[-1][0] if self.odom else None,
+                self.trace[-1]["t_rx"] if self.trace else None, time.monotonic())
+
     def snapshot(self) -> Dict:
         with self.lock:
             return {"odom": list(self.odom), "trace": list(self.trace),
@@ -151,7 +159,7 @@ def drive(stage: str, pub, rec: Recorder, interrupted: threading.Event) -> Dict:
     def tripped() -> Optional[str]:
         if interrupted.is_set():
             return "interrupted (Ctrl-C)"
-        return rec.abort
+        return rec.health_error()
 
     def zero_burst() -> None:
         burst["done"] = True
@@ -184,6 +192,10 @@ def drive(stage: str, pub, rec: Recorder, interrupted: threading.Event) -> Dict:
         while time.monotonic() < end:
             time.sleep(0.02)
             abort = abort or tripped()
+            if abort:
+                if not burst["done"]:
+                    zero_burst()
+                break
         abort = abort or tripped()
         if abort and not burst["done"]:
             zero_burst()
