@@ -355,17 +355,46 @@ def pkg_installed(name: str) -> bool:
         return False
 
 
-def processes() -> Dict[str, List[str]]:
+def _process_ros_domain(pid: str) -> Optional[int]:
+    """Read only DDS-domain metadata; an unreadable process remains suspect.
+
+    Missing ROS_DOMAIN_ID means ROS's default domain zero. Never log or
+    return the process environment, which can contain unrelated secrets.
+    """
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            entries = fh.read().split(b"\0")
+        value = next((e.split(b"=", 1)[1] for e in entries
+                      if e.startswith(b"ROS_DOMAIN_ID=")), b"0")
+        return int(value)
+    except (OSError, ValueError):
+        return None
+
+
+def processes(ignore_other_domains: bool = False) -> Dict[str, List[str]]:
     try:
         out = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
     except OSError:
         out = ""
     mine = {str(os.getpid()), str(os.getppid())}  # this process and its `ros2 run` parent
     lines = [ln.strip() for ln in out.splitlines()[1:]]
+    try:
+        domain = int(os.environ.get("ROS_DOMAIN_ID", "0"))
+    except ValueError:
+        domain = None
+
+    def relevant(ln):
+        if not ignore_other_domains:
+            return True
+        other = _process_ros_domain(ln.split(None, 1)[0])
+        return domain is None or other is None or domain == other
+
     return {
-        "bag_play": [ln for ln in lines if ("bag play" in ln or "rosbag2_player" in ln)],
+        "bag_play": [ln for ln in lines if ("bag play" in ln or "rosbag2_player" in ln)
+                     and relevant(ln)],
         "trial_runner": [ln for ln in lines if "riskgraph_live_trial" in ln
-                         and ln.split(" ", 1)[0] not in mine and "preflight" not in ln],
+                         and ln.split(" ", 1)[0] not in mine and "preflight" not in ln
+                         and relevant(ln)],
     }
 
 
@@ -388,7 +417,7 @@ def collect(probe, cfg: Config, repo: str, listen_s: float = 2.0) -> Dict:
     root = cfg.evidence_root or os.path.expanduser("~")
     os.makedirs(root, exist_ok=True)
     f["disk"] = {"path": root, "free_gb": round(shutil.disk_usage(root).free / 1e9, 2)}
-    f["processes"] = processes()
+    f["processes"] = processes(ignore_other_domains=cfg.mode == "rehearsal")
 
     time.sleep(1.0)  # discovery
     snap = probe.snapshot()

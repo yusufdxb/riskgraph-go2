@@ -15,6 +15,52 @@ from riskgraph_nav.report import criteria
 R = resolve()
 
 
+@pytest.mark.parametrize('target,keep', [(89, True), (77, False), (None, True)])
+def test_process_checks_keep_current_or_unknown_dds_domain(monkeypatch, target, keep):
+    from types import SimpleNamespace
+    from riskgraph_nav import preflight
+    monkeypatch.setenv('ROS_DOMAIN_ID', '89')
+    monkeypatch.setattr(preflight, '_process_ros_domain', lambda pid: target, raising=False)
+    monkeypatch.setattr(preflight.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        stdout='PID COMMAND\n999991 ros2 bag play fixture\n999992 riskgraph_live_trial\n'))
+    found = preflight.processes(ignore_other_domains=True)
+    assert bool(found['bag_play']) is keep
+    assert bool(found['trial_runner']) is keep
+
+
+def test_live_process_check_remains_host_wide(monkeypatch):
+    from types import SimpleNamespace
+    from riskgraph_nav import preflight
+    monkeypatch.setenv('ROS_DOMAIN_ID', '89')
+    monkeypatch.setattr(preflight, '_process_ros_domain', lambda pid: 77)
+    monkeypatch.setattr(preflight.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        stdout='PID COMMAND\n999991 ros2 bag play fixture\n'))
+    assert preflight.processes()['bag_play']
+
+
+@pytest.mark.parametrize('env,want', [
+    (b'ROS_DOMAIN_ID=89\0UNRELATED=value\0', 89),
+    (b'UNRELATED=value\0', 0),
+    (b'ROS_DOMAIN_ID=bad\0', None),
+    (b'ROS_DOMAIN_ID=\0', None),
+])
+def test_process_domain_reads_only_domain_value(monkeypatch, env, want):
+    import io
+    from riskgraph_nav import preflight
+    monkeypatch.setattr('builtins.open', lambda *a, **kw: io.BytesIO(env))
+    assert preflight._process_ros_domain('123') == want
+
+
+def test_process_domain_unreadable_is_unknown(monkeypatch):
+    from riskgraph_nav import preflight
+
+    def denied(*a, **kw):
+        raise PermissionError('not readable')
+
+    monkeypatch.setattr('builtins.open', denied)
+    assert preflight._process_ros_domain('123') is None
+
+
 def stage_evidence(stage, rehearsal=False):
     return {"schema": 1, "stage": stage, "verdict": "PASS", "rehearsal": rehearsal,
             "git_sha": "abc", "t_wall": 101.0, "checks": [{"ok": True}]}

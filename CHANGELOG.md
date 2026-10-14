@@ -17,6 +17,9 @@ milestones, not API contracts.
   session, revision and evidence class. Motion publishers remain bound to the
   passing preflight throughout subsequent route executions.
 - Missing sink parameters produce NO-GO instead of a preflight exception.
+- Rehearsal process checks ignore bag replay and trial runners in a different
+  DDS domain. Unreadable domain metadata remains blocking; live checks retain
+  their host-wide process scan.
 
 ## [0.2.0] - 2026-09-18
 
