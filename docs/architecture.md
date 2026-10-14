@@ -80,7 +80,9 @@ Two entry points:
 
 Anchored-odometry localization (`riskgraph_localization`), the live preflight,
 the trial runner and its evidence report, the status CLI, replay parity, and a
-rehearsal robot for off-robot runs. Publishes no robot command.
+rehearsal robot for off-robot runs. Its separate sport sink is the sole
+publisher of robot commands; its stage runner publishes bounded velocity
+commands only for stop verification.
 
 ### `riskgraph_bringup`: launch + configs
 

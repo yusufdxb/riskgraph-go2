@@ -29,14 +29,16 @@ The system does not just pick `LONG`, it says why, and cites the stored events t
 
 That string is composed from templates in [`riskgraph_core/explainer.py`](src/riskgraph_core/riskgraph_core/explainer.py), not from an LLM, so every explanation is auditable against the persistent log. The cited ids are real rows in the SQLite store, and the offline demo asserts both the choice and the explanation on every run.
 
-## Status: software validated, hardware experiment prepared, physical behavior UNVERIFIED
+## Status: software and passive onboard memory validated, moving routes UNVERIFIED
 
-RiskGraph has never moved a real GO2. The live experiment is fully prepared
-(`docs/HW_VERIFICATION.md`); everything below was demonstrated off-robot.
+RiskGraph has never moved a real GO2. Passive onboard checks have exercised
+live odometry, durable event storage and restart behavior. The moving route
+experiment remains prepared in `docs/HW_VERIFICATION.md`.
 
 | Area | Status | Evidence |
 | --- | --- | --- |
 | Risk model, SQLite store v2, map identity, geometry, ingestion policy | Verified off-robot | `./scripts/run_tests.sh` (unit suites, no ROS needed) |
+| Live odometry, event storage, deduplication, quarantine and restart persistence | Verified onboard without motion commands | 2026-10-09: 12 checks passed in a 20-second isolated run; deliberate events at live odometry positions, nearly stationary robot; [validation boundary](docs/validation.md#passive-onboard-validation-2026-10-09) |
 | Remembered risk changes Nav2's route | Verified off-robot, real Nav2 processes | `tests/integration`: one stored event moves NavFn from the left corridor to the right; SIGINT blanks the layer and the plan reverts; restart restores it from disk |
 | TF: skewed-clock GO2 odometry to `map` via the start-marker anchor | Verified off-robot | `tests/integration` (fake odometry with the measured robot clock skew) |
 | Full live procedure: sink stages S0-S2, then Trials A-E through the RiskGraph sport sink | Rehearsed off-robot against a stand-in robot | `scripts/rehearse_live_trial.sh`; evidence is labelled REHEARSAL and can never count as hardware |
@@ -47,8 +49,9 @@ RiskGraph has never moved a real GO2. The live experiment is fully prepared
 
 ## How it reaches the robot
 
-RiskGraph is a planning / risk-memory layer. It never publishes a velocity or
-a GO2 sport command.
+The risk-memory nodes supply planning costs. The separate
+`riskgraph_sport_sink` translates Nav2 velocity commands into GO2 sport
+requests, and the sink stage runner supplies bounded verification commands.
 
 ```mermaid
 flowchart LR

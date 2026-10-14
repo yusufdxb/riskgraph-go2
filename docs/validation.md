@@ -1,12 +1,39 @@
 # Validation Status
 
-Single source of truth for what is proven, and how. Three categories:
-**verified off-robot** (with the command that reproduces it), **prepared for
-hardware** (procedure and tooling exist, never run on the robot), and
-**hardware-dependent** (only the GO2 can answer).
+Single source of truth for what is proven, and how: **verified off-robot**,
+**passive onboard validation**, **prepared moving experiment**, and
+**hardware-dependent behavior**.
 
-Status as of v0.2.0: **software validated / hardware experiment prepared /
-physical hardware behavior unverified.**
+Status updated 2026-10-09: **software and passive onboard memory validated /
+moving experiment prepared / physical route behavior unverified.**
+
+## Passive onboard validation, 2026-10-09
+
+Source `1351142` built the four selected Humble packages on the target:
+`riskgraph_msgs`, `riskgraph_core`, `riskgraph_memory` and `riskgraph_nav`.
+An isolated 20.01-second memory/localization run passed all 12 checks:
+
+- Localization accepted 2,833 live odometry samples at approximately 151 Hz,
+  with zero invalid samples, frame mismatches, jumps or gaps. It remained
+  `UNANCHORED` and did not produce a course-map pose.
+- Three deliberate `OPERATOR_INJECTED` events retained their live odometry
+  positions, receipt timestamps and provenance. Duplicate publication did
+  not replace the first stored position; a blank-frame event was quarantined.
+- The assigned test segment returned risk 1.5 from three events; an absent
+  segment returned zero. Events and query results survived a memory-node
+  process restart.
+- Rendering the stored events offline produced the same grid before and
+  after restart: 812 nonzero cells, maximum value 90, no out-of-range values,
+  and contributing event IDs retained.
+- Publisher inspection found only permitted diagnostics and isolated
+  event/TF outputs. All three owned child processes exited with code zero.
+
+The robot's position span during this window was only 0.61 mm by 0.79 mm.
+This was a nearly stationary live run. The segment ID was an assigned query
+key, not a demonstrated spatial route join. The grid was rendered offline,
+not sent to an active Nav2 costmap. No motion publisher, controller or sport
+sink was started. Real hazards, course-marker localization, moving route
+changes, physical stops and full-stack latency remain outside this proof.
 
 ## Verified off-robot
 
@@ -31,7 +58,7 @@ physical hardware behavior unverified.**
 ### ROS 2 integration tests (real processes, real Nav2, no robot)
 
 `source install/setup.bash && python3 -m pytest tests/integration -v`
-(8 tests; also run in CI in `ros:humble`). A fake odometry source publishes
+(9 tests; also run in CI in `ros:humble`). A fake odometry source publishes
 with the lab robot's clock skew and an odom origin offset and rotated from
 the start marker. Asserted:
 
@@ -62,7 +89,7 @@ evidence is labelled REHEARSAL and can never set `hardware_pass`.
 
 `./scripts/run_offline_demo.sh` still chooses LONG with the cited evidence ids.
 
-## Prepared for hardware (never run on the robot)
+## Prepared moving experiment
 
 * The canonical experiment, Trials A-E, preflight, arming, abort monitors and
   evidence bundle: `docs/HW_VERIFICATION.md`.
@@ -75,7 +102,8 @@ evidence is labelled REHEARSAL and can never set `hardware_pass`.
 * That the mcf gait follows Nav2's commands (<= 0.20 m/s with gentle yaw)
   round the box; the GO2 has only been measured at 0.15 m/s straight.
 * That the RiskGraph sport sink moves and stops this robot (sink stages S1/S2).
-* That Nav2 is installed on the payload and runs there at the configured rates.
+* Sustained Nav2 operation at the configured rates on the payload. Installation
+  and stationary lifecycle activation were checked on 2026-09-18.
 * Planner / controller latency and CPU on the Jetson under the full stack.
 * Live adapter wire formats (`go2_msgs`, `helix_msgs`, slip flag): the
   canonical trial does not depend on them.

@@ -3,7 +3,7 @@
 <package format="3">
   <name>riskgraph_nav</name>
   <version>0.2.0</version>
-  <description>Live GO2 navigation integration for RiskGraph: anchored localization, preflight, trial runner, evidence bundle. Publishes no robot commands.</description>
+  <description>Live GO2 navigation integration for RiskGraph: anchored localization, preflight, guarded sport sink, stop verification, trial runner and evidence bundle.</description>
   <maintainer email="yusuf.a.guenena@gmail.com">yusufdxb</maintainer>
   <license>MIT</license>
 

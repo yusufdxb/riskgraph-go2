@@ -4,6 +4,20 @@ All notable changes to RiskGraph-Go2 are tracked here.
 This project does not yet follow strict semver: 0.x.y bumps are operational
 milestones, not API contracts.
 
+## [Unreleased]
+
+### Fixed
+- The sport sink latches shutdown before sending StopMove, attempts its stop
+  burst after executor exceptions, and no longer executes queued commands
+  while flushing shutdown requests. Invalid limits and timing parameters are
+  rejected at startup.
+- Stop verification requires observed movement in S2 and continuous, finite
+  odometry. Loss of odometry or sink traces interrupts the command plan.
+- Preflight binds stage evidence and the publisher baseline to the selected
+  session, revision and evidence class. Motion publishers remain bound to the
+  passing preflight throughout subsequent route executions.
+- Missing sink parameters produce NO-GO instead of a preflight exception.
+
 ## [0.2.0] - 2026-09-18
 
 Hardware experiment prepared. Physical behavior on the GO2 is still

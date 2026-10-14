@@ -1,10 +1,10 @@
 # RiskGraph-Go2: live GO2 trial runbook
 
 This is the procedure for the first **moving** RiskGraph experiment on the
-Unitree GO2. Follow it top to bottom in the lab. The stack has been brought up
-on the payload with the robot lying still (section 12); nothing that moves the
-robot is verified yet: status is **software validated / stack verified on the
-payload at rest / physical hardware behavior unverified** until a run of this
+Unitree GO2. Follow it top to bottom in the lab. Stationary stack integration
+and passive live-odometry memory checks have run on the payload (sections 12
+and 13); nothing that moves the robot is verified yet. Status is **software
+and passive onboard memory validated / physical route behavior unverified** until a run of this
 procedure passes and its evidence bundle is reviewed.
 
 The claim under test:
@@ -177,14 +177,17 @@ ros2 run riskgraph_nav riskgraph_sport_sink --ros-args -p mode:=armed
 #     StopMove (ZERO) acknowledged, robot still within 1.5 s, no Move after zero.
 ros2 run riskgraph_nav riskgraph_sink_stage --stage S1 --session-dir $SSESSION --repo ~/riskgraph-go2 \
     --confirm "AREA CLEAR MOVE"
-# T4: S2 deadman: 0.15 m/s for 1.5 s, then SILENCE (no zero). PASS: StopMove (DEADMAN)
-#     within 0.40 s of the last command, acknowledged, robot still within 1.5 s.
+# T4: S2 deadman: 0.15 m/s for 1.5 s, then SILENCE (no zero). PASS: observed
+#     movement (peak 0.05-0.25 m/s), StopMove (DEADMAN) within 0.40 s of the last
+#     command, acknowledged, robot still within 1.5 s.
 ros2 run riskgraph_nav riskgraph_sink_stage --stage S2 --session-dir $SSESSION --repo ~/riskgraph-go2 \
     --confirm "AREA CLEAR DEADMAN"
 ```
 Each stage refuses to run unless the previous one passed in the same session
 at the same SHA, and aborts (zero command, FAIL) above 0.35 m/s or 1.0 m of
-travel. Any FAIL: stop here; there is no "retry until it passes". Re-place the
+travel. Missing odometry for more than 0.20 s, a sink trace older than 1.5 s,
+or invalid odometry also aborts. Gaps in odometry cannot establish a stop.
+Any FAIL: stop here; there is no "retry until it passes". Re-place the
 robot between stages with the remote. Leave T2 running ARMED for the trial.
 
 Stand the robot **with the remote** (stand lock, then Start; never through the
@@ -375,3 +378,26 @@ which keeps the real topics.
 Not covered: anything that moves the robot (sections 5 to 8), anchor drift
 over a walked route, and a long soak for the MessageFilter stall with the
 robot moving.
+
+## 13. Passive memory and odometry validation, 2026-10-09
+
+Current source `1351142`, including the separate TF-listener node fix, built
+four selected packages in an isolated workspace. A 20.01-second run used
+live odometry, an odom-frame memory store, disabled grid publication, private
+event/status/TF names and no anchoring call. All 12 checks passed:
+coordinate and provenance preservation, first-write deduplication, unposed
+quarantine, query scores, restart persistence, reproducible offline grid,
+live odometry acceptance and publisher isolation. All three child processes
+exited with code zero.
+
+Localization accepted 2,833 samples at approximately 151 Hz without invalid
+samples, frame mismatches, jumps or gaps. It remained `UNANCHORED`. The robot
+was nearly stationary; the position span was 0.61 mm by 0.79 mm. Events were
+deliberate `OPERATOR_INJECTED` markers at actual live odometry positions,
+not observations of physical hazards. Segment assignment was explicit and
+did not test the spatial join. The saved grid was rendered offline and did
+not alter an active navigation costmap.
+
+This validates the tested memory path on the target. It does not satisfy
+sink stages S0-S2, Trials A-E, course-marker localization, route changes or
+physical-stop requirements. See [validation.md](validation.md#passive-onboard-validation-2026-10-09).
