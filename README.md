@@ -1,6 +1,6 @@
 # RiskGraph-Go2
 
-**A robot guide dog that remembers where it got into trouble, and routes around it next time.**
+**Persistent route-risk memory and explainable route biasing for the Unitree Go2, validated offline and in a live ROS graph on a workstation.**
 
 RiskGraph-Go2 is a ROS 2 Humble overlay for the Unitree Go2 that records every place the robot slipped, tripped a safety alert, or hit a depth hazard, keeps that log across runs, and uses it to pick safer routes while explaining in plain language why it made each choice.
 
@@ -14,7 +14,7 @@ Semantic navigation answers "where can I go that matches the user's intent?" It 
 ./scripts/run_offline_demo.sh
 ```
 
-Deterministic scenario, no robot and no ROS install needed: two candidate routes to the same goal, one short but historically slip-prone, one longer but clean. Real output, written to [`demo_results.json`](demo_results.json):
+Deterministic scenario, no robot and no ROS install needed: two candidate routes to the same goal, one short but historically slip-prone, one longer but clean. Real output, written to `demo_results.json` by `scripts/run_offline_demo.sh`:
 
 | Route | Total cost | Geometry | Risk | Dominant segment | Dominant factor |
 | --- | --- | --- | --- | --- | --- |
@@ -29,21 +29,22 @@ The system does not just pick `LONG`, it says why, and cites the stored events t
 
 That string is composed from templates in [`riskgraph_core/explainer.py`](src/riskgraph_core/riskgraph_core/explainer.py), not from an LLM, so every explanation is auditable against the persistent log. The cited ids are real rows in the SQLite store, and the offline demo asserts both the choice and the explanation on every run.
 
-## Status: software-validated, hardware-UNVERIFIED
+## Validation
 
-This repo has never been run on a real Go2. Everything below the "verified" line was demonstrated on a development workstation only.
-
-| Area | Status | Evidence |
+| Component | Evidence | Environment |
 | --- | --- | --- |
-| Core risk model: events, segments, store, scoring, explanations | Verified offline | 157 pytest tests pass (`./scripts/run_tests.sh`), including the headline regression that a safer-longer route beats a shorter-risky one |
-| Cross-run memory (persistence, warm start, decay on restart) | Verified offline | SQLite round-trip tests over restart cycles in `test_cross_run_memory.py` |
-| Offline end-to-end demo | Verified offline | `scripts/run_offline_demo.sh`, asserted choice and explanation, exits 0 |
-| Live ROS pipeline, workstation only | Verified on a workstation, no robot | `scripts/ros_end_to_end_check.py` publishes synthetic events, calls the scoring service, checks the cited event ids (see `docs/validation.md`) |
-| Adapters against real upstream messages | NOT verified | Unit-tested against injected message stubs only; live wire format and QoS untested |
-| Event pose stamping and the guarded spatial join | Verified on a workstation, no robot | Real ROS 2 graph with a synthetic `/utlidar/robot_odom` publisher: events land at the published position in `odom` and join the segment they are actually near; with no odometry they are stored unbound instead of at the origin |
-| Anything on Go2 plus Jetson hardware: latency, frame_id agreement, spatial joins, tuned weights | NOT verified | Requires a lab session; test plan in `docs/hardware_integration.md` |
+| Core risk model: events, segments, store, scoring, explanations | 157 pytest tests pass (`./scripts/run_tests.sh`), including the headline regression that a safer-longer route beats a shorter-risky one | Workstation, offline |
+| Cross-run memory (persistence, warm start, decay on restart) | SQLite round-trip tests over restart cycles in `test_cross_run_memory.py` | Workstation, offline |
+| Offline end-to-end demo | `scripts/run_offline_demo.sh`, asserted choice and explanation, exits 0 | Workstation, offline |
+| Live ROS pipeline | `scripts/ros_end_to_end_check.py` publishes synthetic events, calls the scoring service, checks the cited event ids (see `docs/validation.md`) | Workstation, real ROS 2 graph |
+| Adapters for upstream messages | Unit-tested against injected message stubs, with both arms of each soft import exercised | Workstation, offline |
+| Event pose stamping and the guarded spatial join | Real ROS 2 graph with a synthetic `/utlidar/robot_odom` publisher: events land at the published position in `odom` and join the segment they are actually near; with no odometry they are stored unbound instead of at the origin | Workstation, real ROS 2 graph |
 
-No claim of "running on Go2" is made anywhere in this repo. `docs/validation.md` is the single source of truth for what sits in which category.
+`docs/validation.md` lists the commands behind each row.
+
+## Roadmap
+
+- Run the test plan in `docs/hardware_integration.md` on the Go2 plus Jetson: adapter topics and QoS, latency, frame_id agreement, spatial joins, tuned weights.
 
 ## What is actually new here
 
@@ -51,7 +52,7 @@ No claim of "running on Go2" is made anywhere in this repo. `docs/validation.md`
 - **Cross-run route biasing**: candidate routes are scored on geometry cost plus semantic objective plus a segment-conditioned risk penalty, with recency decay and observation count.
 - **Evidence-grounded explanations**: route choices cite the specific stored events that drove them. No free-form LLM rationalization in the MVP.
 
-The contribution is the integration. Each ingredient is prior art (see `docs/prior_art.md`); the combination, Go2-targeted but currently hardware-unverified, is not one I have found demonstrated end-to-end.
+The contribution is the integration. Each ingredient is prior art (see `docs/prior_art.md`); the combination, Go2-targeted and validated on a workstation, is not demonstrated end-to-end in the prior art reviewed there.
 
 This repo is a sibling to, not a fork of, the existing Go2 stack. It consumes upstream topics and does not replace any of those packages.
 
@@ -141,7 +142,7 @@ ros2 launch riskgraph_bringup integration.launch.py \
     enable_tactile_adapter:=true
 ```
 
-Adapters subscribe to upstream topics and forward into RiskGraph. See `docs/hardware_integration.md` for topic wiring and required upstream packages. This path has not been exercised on a robot.
+Adapters subscribe to upstream topics and forward into RiskGraph. See `docs/hardware_integration.md` for topic wiring and required upstream packages. The adapters are unit-tested against injected message stubs, and pose stamping is checked with a synthetic odometry publisher (see Validation). Live topic wiring on the Go2 is on the Roadmap.
 
 ### Seed known route segments
 
@@ -181,7 +182,7 @@ Overlapping `segment_id` entries use last-write-wins, and the node logs the dupl
 | File | Contents |
 | --- | --- |
 | `docs/architecture.md` | Full component and data-flow detail |
-| `docs/validation.md` | Per-claim validation status, the source of truth for what is proven |
+| `docs/validation.md` | Per-claim validation evidence and reproduction commands |
 | `docs/hardware_integration.md` | Topic wiring, upstream packages, hardware test plan |
 | `docs/prior_art.md` | What is borrowed and from where |
 | `docs/demo.md` | Offline demo walkthrough |

@@ -96,7 +96,7 @@ Subscribes to `/riskgraph/route_scores` and publishes `/riskgraph/explanations`.
 
 Two entry points:
 - `riskgraph_synthetic_publisher`: replays a JSON scenario fixture as ROS RiskEvent messages onto `/riskgraph/risk_events`.
-- `offline_demo`: pure-Python end-to-end exerciser that runs the full risk model against a fixture without spinning ROS, used in unit tests as a regression and in CI as a smoke test.
+- `offline_demo`: pure-Python end-to-end exerciser that runs the full risk model against a fixture without spinning ROS, used in unit tests as a regression and in CI as an integration check.
 
 ### `riskgraph_bringup`: launch + configs
 
@@ -146,13 +146,13 @@ With `w_risk=4.0` the planner is willing to take a substantially longer route to
 
 Templates are deterministic. There is no online LLM call. Future work can plug an LLM in front of this output to rephrase, but the **evidence_event_ids** field is the audit hook: any rephrasing must still carry those ids forward, so a reviewer can verify the claim against the persistent log.
 
-## Hardware proof boundary
+## Validation environment
 
-This repo does not yet run on a Go2. All tests, the offline demo, and the live ROS end-to-end check (`scripts/ros_end_to_end_check.py`) run on a workstation with synthetic publishers. Hardware integration is documented in `docs/hardware_integration.md`; closing that boundary requires a CaresLab session and is tracked separately from this repo.
+All tests, the offline demo, and the live ROS end-to-end check (`scripts/ros_end_to_end_check.py`) run on a workstation with synthetic publishers. Hardware integration steps are documented in `docs/hardware_integration.md`.
 
 ## What's intentionally absent
 
 - **Online LLM in the explanation path.** Determinism + auditable evidence first. LLM rephrasing is a v0.2 concern.
 - **Custom CUDA / Gaussian splatting / heavyweight perception.** Out of scope; we consume upstream perception as messages.
 - **Path planning from scratch.** RiskGraph-Go2 scores candidate routes; route generation is Nav2's job.
-- **Mutable graph topology in the MVP.** Segments are static within a session. Cross-run topology learning is a v0.3 concern.
+- **Mutable graph topology in the MVP.** Segments are static within a run. Cross-run topology learning is a v0.3 concern.

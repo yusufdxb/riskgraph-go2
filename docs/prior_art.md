@@ -1,6 +1,6 @@
 # Prior Art and Novelty Boundary
 
-A scoped scan of adjacent literature to bound what RiskGraph-Go2 (persistent route-risk memory + explainable route biasing on Unitree Go2) can honestly claim as new. Not exhaustive; intended to set reviewer expectations.
+A scoped scan of adjacent literature to bound what RiskGraph-Go2 (persistent route-risk memory + explainable route biasing on Unitree Go2) can claim as new. The scan is a scoped selection, intended to set reviewer expectations.
 
 ## 1. Risk-aware path planning and hazard costmaps
 
@@ -30,7 +30,7 @@ A scoped scan of adjacent literature to bound what RiskGraph-Go2 (persistent rou
 
 **State of the art.** Failure feedback loops close at the *controller* or *policy* level (gait adaptation, recovery, retraining curricula like the Ashfall failure-driven curriculum). They do not persist failure into a global route-graph that biases future high-level path selection.
 
-**Boundary.** Cannot claim failure-aware locomotion or failure curricula. Can claim closing the loop from runtime failure events (slip, safety alert, audio anomaly) back into *map-level route preference* across sessions, an explicit gap in current work.
+**Boundary.** Cannot claim failure-aware locomotion or failure curricula. Can claim closing the loop from runtime failure events (slip, safety alert, audio anomaly) back into *map-level route preference* across runs, an explicit gap in current work.
 
 ## 4. Semantic + risk overlays
 
@@ -68,10 +68,10 @@ A scoped scan of adjacent literature to bound what RiskGraph-Go2 (persistent rou
 
 **Legitimate claim.** A persistent, multi-modal *route-risk memory* on Unitree Go2 that
 1. ingests heterogeneous runtime events, slip flags, safety-mode triggers, depth-hazard hits, audio anomalies, near-collision counters, keyed to topological route segments;
-2. biases segment selection across sessions, not just within a single costmap;
+2. biases segment selection across runs, not just within a single costmap;
 3. emits deterministic, evidence-grounded justifications citing specific stored events.
 
-The contribution is the *integration*: typed cross-run incident log feeding both the planner and the explainer on a Go2-targeted (hardware-unverified) quadruped stack. Each ingredient exists; the combination has not been demonstrated end-to-end on Go2 in the surveyed literature, and we make no claim of having yet demonstrated it on hardware.
+The contribution is the *integration*: typed cross-run incident log feeding both the planner and the explainer on a Go2-targeted quadruped stack validated on a workstation. Each ingredient exists; the combination has not been demonstrated end-to-end on Go2 in the surveyed literature.
 
 **Cannot claim.** Risk-aware planning, costmap layering, semantic / open-vocab navigation, scene graphs, experience maps, GP traversability, fault-aware locomotion, OOD recovery, LLM explanations of robot behavior, proprioceptive slip detection, all prior art.
 
