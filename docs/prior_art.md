@@ -71,7 +71,7 @@ A scoped scan of adjacent literature to bound what RiskGraph-Go2 (persistent rou
 2. biases segment selection across runs, not just within a single costmap;
 3. emits deterministic, evidence-grounded justifications citing specific stored events.
 
-The contribution is the *integration*: typed cross-run incident log feeding both the planner and the explainer on a Go2-targeted quadruped stack validated on a workstation. Each ingredient exists; the combination has not been demonstrated end-to-end on Go2 in the surveyed literature. The implementation is validated on a workstation.
+The contribution is the *integration*: typed cross-run incident log feeding both the planner and the explainer on a Go2-targeted quadruped stack validated on a workstation. Each ingredient exists; the combination has not been demonstrated end-to-end on Go2 in the surveyed literature.
 
 **Cannot claim.** Risk-aware planning, costmap layering, semantic / open-vocab navigation, scene graphs, experience maps, GP traversability, fault-aware locomotion, OOD recovery, LLM explanations of robot behavior, proprioceptive slip detection, all prior art.
 
