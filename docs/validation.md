@@ -72,12 +72,12 @@ Each item below lists the commands and test breakdown behind the table.
 ## Limitations
 
 - **Adapters.** `safety_adapter`, `helix_adapter` and `tactile_adapter` are exercised through injected `go2_msgs`, `helix_msgs` and slip_state stubs. As of v0.1.1 each adapter has 5-9 unit tests covering both the upstream-present arm (translation table + callback shape) and the upstream-missing arm (`HAVE_*_MSGS=False`, `main()` no-op without spinning rclpy).
-- **Cross-run persistence.** The cross-run semantics (warm start sees prior risk, three-run accumulation, decay-on-restart) are unit-tested against `tmp_path`-backed SQLite files in `test_cross_run_memory.py`. SQLite-on-NVMe on the Jetson is expected to behave like SQLite-on-/tmp.
-- **Decay parameters.** The default 1800 s half-life was chosen as a starting point for a 30-min run; tuning uses data from real traversals.
-- **Weights.** The canonical weights (geometry=1.0, semantic=1.0, risk=4.0) are validated by synthetic regression.
+- **Cross-run persistence.** The cross-run semantics (warm start sees prior risk, three-run accumulation, decay-on-restart) are unit-tested against `tmp_path`-backed SQLite files in `test_cross_run_memory.py`.
+- **Decay parameters.** The default 1800 s half-life was chosen as a starting point for a 30-min run; tuning against real traversals is on the Roadmap.
+- **Weights.** The canonical weights (geometry=1.0, semantic=1.0, risk=4.0) are checked by the synthetic safer-longer-route regression (LONG beats SHORT); user-study evaluation is on the Roadmap.
 
 ## Roadmap
 
-- Run the test plan in `docs/hardware_integration.md` on the Go2 plus Jetson Orin NX: adapter topics and QoS, frame_id agreement, spatial join against the robot's own odometry.
-- Measure latency from event-publish to memory-write, `/riskgraph/score_routes` latency under realistic candidate counts, and SQLite throughput on Jetson NVMe.
+- Run the test plan in `docs/hardware_integration.md` on the Go2 plus Jetson Orin NX: adapter topics and QoS, frame_id agreement, spatial join against the robot's own odometry, a two-run SQLite second-run scoring check, and adapter no-op behaviour with an upstream package missing on a real Jetson.
+- Measure latency from event-publish to memory-write, `/riskgraph/score_routes` latency under realistic candidate counts, SQLite throughput on Jetson NVMe, WAL behaviour under power loss, and decay-parameter tuning against real traversals.
 - Evaluate the canonical weights with user-study data.

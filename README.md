@@ -44,7 +44,7 @@ That string is composed from templates in [`riskgraph_core/explainer.py`](src/ri
 
 ## Roadmap
 
-- Run the test plan in `docs/hardware_integration.md` on the Go2 plus Jetson: latency, frame_id agreement, spatial joins, tuned weights.
+- Run the test plan in `docs/hardware_integration.md` on the Go2 plus Jetson: adapter topics and QoS, latency, frame_id agreement, spatial joins, tuned weights.
 
 ## What is actually new here
 
@@ -142,7 +142,7 @@ ros2 launch riskgraph_bringup integration.launch.py \
     enable_tactile_adapter:=true
 ```
 
-Adapters subscribe to upstream topics and forward into RiskGraph. See `docs/hardware_integration.md` for topic wiring and required upstream packages. The adapters are validated on a workstation against injected message stubs and a synthetic odometry publisher (see Validation).
+Adapters subscribe to upstream topics and forward into RiskGraph. See `docs/hardware_integration.md` for topic wiring and required upstream packages. The adapters are unit-tested against injected message stubs, and pose stamping is checked with a synthetic odometry publisher (see Validation). Live topic wiring on the Go2 is on the Roadmap.
 
 ### Seed known route segments
 
