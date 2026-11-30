@@ -14,7 +14,7 @@ Semantic navigation answers "where can I go that matches the user's intent?" It 
 ./scripts/run_offline_demo.sh
 ```
 
-Deterministic scenario, no robot and no ROS install needed: two candidate routes to the same goal, one short but historically slip-prone, one longer but clean. Real output, written to [`demo_results.json`](demo_results.json):
+Deterministic scenario, no robot and no ROS install needed: two candidate routes to the same goal, one short but historically slip-prone, one longer but clean. Real output, written to `demo_results.json` by `scripts/run_offline_demo.sh`:
 
 | Route | Total cost | Geometry | Risk | Dominant segment | Dominant factor |
 | --- | --- | --- | --- | --- | --- |
