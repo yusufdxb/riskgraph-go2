@@ -60,14 +60,14 @@ You should see:
 
 ## Persistence on Jetson
 
-The default `store_path` is `:memory:`. For cross-run memory, override it to a file on the Jetson's internal NVMe (NOT the SD card):
+The default `store_path` is `:memory:`. For cross-run memory, override it to a file on the Jetson's internal NVMe (not the SD card):
 
 ```yaml
 # config/jetson.yaml
 riskgraph_memory:
   ros__parameters:
     store_path: "/home/unitree/.local/share/riskgraph/memory.sqlite"
-    decay_half_life_s: 7200.0     # 2 h, longer than session
+    decay_half_life_s: 7200.0     # 2 h, longer than a run
 riskgraph_planner:
   ros__parameters:
     store_path: "/home/unitree/.local/share/riskgraph/memory.sqlite"
@@ -97,13 +97,13 @@ A small "nav2 bridge" node is the natural next deliverable; it is not in scope f
 4. **No graceful shutdown of the SQLite handle.** If a node is killed via SIGKILL the WAL may need cleanup on next open; SQLite handles this automatically but it is worth confirming on Jetson.
 5. **`length_m` field on RouteSegment is decorative.** The core computes length from `start`/`end` so it is the source of truth; the message field is included for protocol legibility only.
 
-## Hardware test plan (pending CaresLab session)
+## Hardware test plan (CaresLab Go2 plus Jetson)
 
-When a session is available:
+Steps:
 
 1. Build on the Jetson against the upstream Go2 stack as above. Capture `colcon build` log and `ros2 interface list | grep riskgraph` output.
 2. With the robot stationary, hand-trigger upstream events (e.g. publish a synthetic SafetyAlert via `ros2 topic pub`) and verify they land in the SQLite file (`sqlite3 memory.sqlite "SELECT count(*) FROM risk_event;"`).
 3. Drive a loop course, then call the planner service with two candidate routes spanning the same start/end and confirm the safer one is picked. Capture the explanation.
-4. Restart all nodes. Re-run the same planner call with the persisted SQLite file. Confirm the previous-session events still bias the score, validating the cross-run claim.
+4. Restart all nodes. Re-run the same planner call with the persisted SQLite file. Confirm the previous-run events still bias the score, validating the cross-run claim.
 
-Each step's expected output should be archived alongside `docs/validation.md` as the session record.
+Each step's expected output should be archived alongside `docs/validation.md` as the test record.

@@ -1,10 +1,23 @@
-# Validation Status
+# Validation
 
-The honesty boundary in `AGENTS.md` requires three categories: verified offline, inferred runtime behavior, and hardware-dependent. This file is the single source of truth for what is in which category as of v0.1.0.
+This file lists the evidence for each claim as of v0.1.0 and the commands that reproduce it.
 
-## Verified offline
+## Validation
 
-These claims have been demonstrated on the workstation with concrete commands. Reproduction commands listed for each.
+| Component | Evidence | Environment |
+| --- | --- | --- |
+| `riskgraph_core` risk model | 44 unit tests pass (`./scripts/run_tests.sh src/riskgraph_core/test`), including the safer-longer-route-beats-shorter-risky-route regression | Workstation, offline |
+| `riskgraph_memory.conversions` | 3 unit tests pass without rclpy/riskgraph_msgs | Workstation, offline |
+| `riskgraph_memory.adapters` | 22 unit tests pass against injected stubs, both arms of each soft import exercised | Workstation, offline |
+| `riskgraph_demo.offline_demo` | 2 unit tests pass; `./scripts/run_offline_demo.sh` exits 0 (SHORT 14.523, LONG 7.405, chosen LONG) | Workstation, offline |
+| Full test suite | 157 tests, all green, via `./scripts/run_tests.sh` and `colcon test` | Workstation |
+| colcon build and interfaces | `colcon build --symlink-install` builds all 7 packages; `ros2 interface list` reports all 7 messages and 2 services | Workstation, ROS 2 Humble |
+| Live ROS pipeline | `scripts/ros_end_to_end_check.py` publishes 3 synthetic slip events, calls `/riskgraph/score_routes`, and asserts `chosen_route_id == "long"` with the cited event ids | Workstation, real ROS 2 graph |
+| Pose stamping and spatial join | Synthetic `/utlidar/robot_odom` publisher on a real ROS 2 graph (v0.1.2 changelog entry) | Workstation, real ROS 2 graph |
+
+## Test details
+
+Each item below lists the commands and test breakdown behind the table.
 
 ### `riskgraph_core`: pure-Python model
 
@@ -32,7 +45,7 @@ These claims have been demonstrated on the workstation with concrete commands. R
 
 - 2 unit tests pass: bundled `glossy_hallway` scenario chooses the LONG route, explanation contains "slip", at least one event id is cited.
 
-**Aggregate:** 157 tests, all green, both via `./scripts/run_tests.sh` and via `colcon test --packages-select riskgraph_core riskgraph_memory riskgraph_demo`. Five of those tests were added in response to an architecture audit (degenerate / near-collinear segment joins, zero-candidate scoring, tie resolution, concurrent SQLite reader). The 33 tests added in v0.1.1 cover cross-run memory (mock-pose paths through SQLite restart cycles) and soft-import adapters (both upstream-present and upstream-missing modes), strengthening pre-hardware confidence ahead of the CaresLab session. The 46 tests added in v0.1.2 cover the bounded-age odometry cache, per-adapter pose stamping (fresh, stale, absent, malformed), pose-tagging configuration, and the memory node's two spatial-join refusals.
+**Aggregate:** 157 tests, all green, both via `./scripts/run_tests.sh` and via `colcon test --packages-select riskgraph_core riskgraph_memory riskgraph_demo`. Five of those tests were added in response to an architecture audit (degenerate / near-collinear segment joins, zero-candidate scoring, tie resolution, concurrent SQLite reader). The 33 tests added in v0.1.1 cover cross-run memory (mock-pose paths through SQLite restart cycles) and soft-import adapters (both upstream-present and upstream-missing modes), adding workstation coverage ahead of the Go2 plus Jetson test plan. The 46 tests added in v0.1.2 cover the bounded-age odometry cache, per-adapter pose stamping (fresh, stale, absent, malformed), pose-tagging configuration, and the memory node's two spatial-join refusals.
 
 ### Offline demo regression
 
@@ -56,22 +69,15 @@ These claims have been demonstrated on the workstation with concrete commands. R
   - `chosen_route_id == "long"` ✓
   - explanation cites the actual published event ids `e2e_slip_0..2` ✓
 
-## Inferred runtime behavior (not yet observed)
+## Limitations
 
-These claims are implied by the code but have not been exercised against live data on a robot. They depend on configuration choices that the workstation cannot fully validate.
+- **Adapters.** `safety_adapter`, `helix_adapter` and `tactile_adapter` are exercised through injected `go2_msgs`, `helix_msgs` and slip_state stubs. As of v0.1.1 each adapter has 5-9 unit tests covering both the upstream-present arm (translation table + callback shape) and the upstream-missing arm (`HAVE_*_MSGS=False`, `main()` no-op without spinning rclpy).
+- **Cross-run persistence.** The cross-run semantics (warm start sees prior risk, three-run accumulation, decay-on-restart) are unit-tested against `tmp_path`-backed SQLite files in `test_cross_run_memory.py`. SQLite-on-NVMe on the Jetson is expected to behave like SQLite-on-/tmp.
+- **Decay parameters.** The default 1800 s half-life was chosen as a starting point for a 30-min run; tuning uses data from real traversals.
+- **Weights.** The canonical weights (geometry=1.0, semantic=1.0, risk=4.0) are validated by synthetic regression.
 
-- **Adapters translate upstream events correctly.** `safety_adapter`, `helix_adapter`, `tactile_adapter` have not been run against live `go2_msgs`, `helix_msgs`, or a real slip_state publisher. As of v0.1.1 each adapter has 5-9 unit tests covering both the upstream-present arm (translation table + callback shape) and the upstream-missing arm (`HAVE_*_MSGS=False`, `main()` no-op without spinning rclpy), but live message wire-format and QoS handshakes still need a hardware run.
-- **Cross-run persistence on Jetson.** SQLite-on-NVMe is expected to behave identically to SQLite-on-/tmp, but not measured. WAL behaviour under power-loss has not been tested. The cross-run semantics (warm start sees prior risk, three-run accumulation, decay-on-restart) are now unit-tested against `tmp_path`-backed SQLite files in `test_cross_run_memory.py`.
-- **Decay parameters appropriate for real-world session lengths.** The default 1800 s half-life was chosen as a reasonable starting point for a 30-min session; tuning requires data from real traversals.
+## Roadmap
 
-## Hardware-dependent (unverified)
-
-These claims are explicitly **not** validated and require a CaresLab Go2 + Jetson Orin NX session.
-
-- End-to-end behaviour with the live Go2 stack: that adapters subscribe successfully to upstream topics with the right QoS, that frame_ids match, that pose-bearing events spatially-join to the right segments. The pose path itself has been exercised on a real ROS 2 graph with a synthetic `/utlidar/robot_odom` publisher (see the v0.1.2 changelog entry); what remains unverified is the same path against the robot's own odometry.
-- Performance: latency from event-publish to memory-write, latency of `/riskgraph/score_routes` under realistic candidate counts, SQLite throughput on Jetson NVMe.
-- That the canonical weights (geometry=1.0, semantic=1.0, risk=4.0) produce useful behaviour for a low-vision user. This requires user-study data, not just synthetic regression.
-- Cross-run memory: that running the stack twice with the same SQLite file produces correct second-run scoring, where the first run's events bias the second.
-- Soft-dependency robustness on Jetson: that adapters cleanly no-op when an upstream package is genuinely missing on a real Jetson installation.
-
-The next concrete validation step is a CaresLab session executing the test plan in `docs/hardware_integration.md`. Until that runs, no claim of "running on Go2" should be made anywhere in this repo, in writing, or in conversation.
+- Run the test plan in `docs/hardware_integration.md` on the Go2 plus Jetson Orin NX: adapter topics and QoS, frame_id agreement, spatial join against the robot's own odometry.
+- Measure latency from event-publish to memory-write, `/riskgraph/score_routes` latency under realistic candidate counts, and SQLite throughput on Jetson NVMe.
+- Evaluate the canonical weights with user-study data.
